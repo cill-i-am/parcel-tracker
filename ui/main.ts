@@ -1,0 +1,240 @@
+import { Command, Component, UiSchema } from "@effect/ui";
+import { BrowserHost, Html } from "@effect/ui/html";
+import { Effect, Layer, Schema as S } from "effect";
+import { start, request } from "./bridge.ts";
+const s = S.String,
+  n = S.Number,
+  maybe = S.NullOr(s);
+const Row = S.Struct({
+  id: s,
+  merchant: s,
+  status: s,
+  direction: s,
+  carrier: s,
+  expected: maybe,
+  delivered: maybe,
+  deadline: maybe,
+  refund: maybe,
+  amount: S.NullOr(n),
+  currency: maybe,
+  closed: S.Boolean,
+  events: S.Array(S.Struct({ status: s, at: s })),
+});
+const Board = S.Struct({
+  parcels: S.Array(Row),
+  review: S.Array(S.Struct({ key: s, reason: s, when: n })),
+  candidates: S.Array(S.Struct({ name: s, source: s })),
+  through: S.NullOr(n),
+  retry: S.Boolean,
+});
+const decode = S.decodeUnknownSync(Board);
+const Msg = UiSchema.TaggedEnum({
+  Toggle: { id: s },
+  Filter: { tab: s },
+  Run: { name: s, key: s },
+  Loaded: { data: Board },
+  Failed: {},
+});
+class Load extends Command.Service<Load>()("parcels/Load", {
+  args: { name: s, key: s },
+  success: Msg,
+  mode: "queue",
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(({ name, key }) =>
+      Effect.tryPromise(() => request(name, key).then(decode)).pipe(
+        Effect.match({
+          onSuccess: (data) => Msg.Loaded({ data }),
+          onFailure: () => Msg.Failed(),
+        }),
+      ),
+    ),
+  );
+}
+const def = Html.component({
+  name: "Parcels",
+  props: S.Struct({ data: Board }),
+  model: S.Struct({ data: Board, tab: s, selected: s, error: S.Boolean }),
+  message: Msg,
+});
+const date = (value: string) =>
+  new Date(value).toLocaleDateString("en-IE", {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  });
+const label = (s: string) => s.replaceAll("_", " ");
+const tracker = def
+  .make({
+    init: ($) => ({
+      data: $.props.data,
+      tab: "Open",
+      selected: "",
+      error: false,
+    }),
+    update: {
+      Toggle: ($, { id }) =>
+        $.evolve({ selected: $.model.selected === id ? "" : id }),
+      Filter: ($, { tab }) => $.evolve({ tab }),
+      Run: ($, { name, key }) =>
+        $.evolve({ error: false }).run(Load.make({ name, key })),
+      Loaded: ($, { data }) => $.evolve({ data, error: false }),
+      Failed: ($) => $.evolve({ error: true }),
+    },
+    view: def.view((h, m) => {
+      const d = m.data,
+        busy = h.isRunning(Load);
+      const rows = d.parcels.filter((p) =>
+        m.tab === "Returns"
+          ? p.direction === "outbound_return"
+          : m.tab === "Open"
+            ? !p.closed
+            : true,
+      );
+      return h.main(
+        h.header(
+          h.div(h.small("POST  /  TRACKER"), h.h1("Parcels")),
+          h.button
+            .disabled(busy)
+            .on("click", Msg.Run({ name: "list_parcels", key: "" }))
+            .children(busy ? "Checking…" : "Refresh"),
+        ),
+        h.p
+          .class("muted")
+          .children(
+            d.retry
+              ? "Sync interrupted · retry pending"
+              : d.through
+                ? "Last sync · " +
+                  new Date(d.through * 1000).toLocaleString("en-IE")
+                : "Mailbox not synced",
+          ),
+        m.error
+          ? h.p
+              .class("alert")
+              .children(
+                "Could not complete this action. Your last view is still here.",
+              )
+          : null,
+        h.nav(
+          ["Open", "Returns", "All", "Review"].map((tab) =>
+            h.button
+              .class(tab === m.tab ? "active" : "plain")
+              .on("click", Msg.Filter({ tab }))
+              .children(
+                tab + (tab === "Review" ? " · " + d.review.length : ""),
+              ),
+          ),
+        ),
+        m.tab === "Review"
+          ? h.section(
+              h.h2("Needs a decision"),
+              d.review.length
+                ? d.review.map((v) =>
+                    h.article(
+                      h.div.class("line").children(
+                        h.strong(label(v.reason)),
+                        h.button
+                          .disabled(busy)
+                          .on(
+                            "click",
+                            Msg.Run({ name: "review_parcel", key: v.key }),
+                          )
+                          .children("Acknowledge"),
+                      ),
+                      h.p(
+                        "Received " +
+                          date(new Date(v.when * 1000).toISOString()) +
+                          " · No change applied",
+                      ),
+                    ),
+                  )
+                : h.p("Nothing pending"),
+              h.h2("Carrier candidates"),
+              d.candidates.map((c) =>
+                h.article(
+                  h.strong(c.name),
+                  h.p("Reported by " + c.source + " · Awaiting verification"),
+                ),
+              ),
+            )
+          : rows.length
+            ? rows.map((p) =>
+                h.article(
+                  h.button
+                    .class("row")
+                    .on("click", Msg.Toggle({ id: p.id }))
+                    .children(
+                      h.span(
+                        h.strong(p.merchant),
+                        h.small(
+                          ({
+                            dpd_ie: "DPD Ireland",
+                            an_post: "An Post",
+                            generic: "Carrier pending",
+                            amazon: "Amazon",
+                          }[p.carrier] ?? p.carrier) +
+                            " · " +
+                            (p.direction === "outbound_return"
+                              ? "Return"
+                              : "Inbound"),
+                        ),
+                      ),
+                      h.span
+                        .class("pill", p.status === "delayed" && "late")
+                        .children(label(p.status)),
+                      h.b(m.selected === p.id ? "−" : "+"),
+                    ),
+                  h.p(
+                    p.delivered
+                      ? "Delivered " + date(p.delivered)
+                      : p.deadline
+                        ? "Return by " + date(p.deadline)
+                        : p.expected
+                          ? "Expected " + date(p.expected)
+                          : "No confirmed date",
+                  ),
+                  p.refund
+                    ? h.p
+                        .class("money")
+                        .children(
+                          "Refund " +
+                            p.refund +
+                            " · " +
+                            (p.amount === null
+                              ? "Amount unconfirmed"
+                              : (p.currency ?? "") + " " + p.amount.toFixed(2)),
+                        )
+                    : null,
+                  m.selected === p.id
+                    ? h.ol(
+                        p.events.map((e) =>
+                          h.li(date(e.at) + " · " + label(e.status)),
+                        ),
+                      )
+                    : null,
+                ),
+              )
+            : h.p("No parcels in this view"),
+      );
+    }),
+  })
+  .pipe(Component.provide(Load.layer));
+const root = document.getElementById("app")!;
+let mounted = false;
+start((value) => {
+  if (mounted) return;
+  try {
+    const data = decode(value);
+    mounted = true;
+    root.textContent = "";
+    Layer.launch(BrowserHost.mount(tracker, { data }, root)).pipe(
+      Effect.runFork,
+    );
+  } catch {
+    root.textContent = "Parcel data unavailable. Use list_parcels in chat.";
+  }
+}).catch(() => {
+  root.textContent =
+    "Open this view in an MCP Apps client or use list_parcels.";
+});

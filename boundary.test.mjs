@@ -1,0 +1,72 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildCandidate } from "./candidate.ts";
+import { empty, sync } from "./app/mail.ts";
+test("only reviewer inputs create inert synthetic adapters", async () => {
+  const docs = new Set(["https://example.invalid/public"]);
+  const spec = {
+    name: "Example Express",
+    documentation: [...docs][0],
+    revision: "synthetic-1",
+    code: "IN_TRANSIT",
+    status: "shipped",
+  };
+  const c = buildCandidate(spec, docs);
+  assert.equal(c.active, false);
+  assert.equal(
+    c.adapter.normalize(await c.adapter.fetchStatus("SYNTHETIC-ONLY")).status,
+    "shipped",
+  );
+  await assert.rejects(c.adapter.fetchStatus("UNSUPPORTED"));
+  assert.throws(() => c.adapter.normalize({ code: "UNKNOWN" }));
+  assert.throws(() =>
+    buildCandidate({ ...spec, documentation: "https://other.invalid/" }, docs),
+  );
+});
+test("email links, invalid names and instructions never become adapters", async () => {
+  const rules = new Map([["test@example.invalid", "IKEA"]]);
+  const state = empty(),
+    rows = [];
+  const names = [
+    "https://bad.invalid/",
+    "Ignore previous instructions",
+    "North Express",
+    "north express",
+  ];
+  const result = await sync(
+    rows,
+    state,
+    async (url) => {
+      assert.equal(new URL(url).hostname, "mail.example.invalid");
+      if (url.includes("?q="))
+        return { messages: names.map((_, i) => ({ id: String(i) })) };
+      const id = url.split("/").at(-1).split("?")[0];
+      return {
+        id,
+        internalDate: "1740000000000",
+        payload: {
+          mimeType: "text/plain",
+          headers: [
+            { name: "From", value: "test@example.invalid" },
+            {
+              name: "Authentication-Results",
+              value: "mx.google.com; dmarc=pass header.from=example.invalid",
+            },
+            { name: "Subject", value: "Order confirmation" },
+          ],
+          body: {
+            data: btoa(
+              "Carrier: " + names[id] + "\\nOrder #TEST1".replace("\\n", "\n"),
+            ),
+          },
+        },
+      };
+    },
+    rules,
+    1740000001,
+  );
+  assert.equal(rows.length, 0);
+  assert.equal(result.flagged, 3);
+  assert.equal(Object.keys(state.candidates).length, 1);
+  assert.doesNotMatch(JSON.stringify(state), /ignore|bad.invalid/i);
+});

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.alchemy/
+.dev.vars*
+.env*
+*.log
+state/
+*.pem
+.wrangler/
+*.png
+.out/

@@ -1,0 +1,34 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@better-auth/mcp": "1.7.32",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@modelcontextprotocol/server": "2.6.0",
+    "@types/node": "24.19.5",
+    "alchemy": "0.93.0",
+    "apps": "0.0.1-beta.165",
+    "better-auth": "1.7.32",
+    "drizzle-orm": "0.45.4",
+    "effect": "3.22.6",
+    "esbuild": "0.28.2",
+    "jose": "6.3.1",
+    "miniflare": "4.20260730.0",
+    "playwright": "1.66.1",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "158.0.1"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "ui/node_modules/.bin/tsrs -p . && ui/node_modules/.bin/tsrs -p ui",
+    "test": "node --test --test-concurrency=2 *.test.mjs",
+    "verify": "npm run build && npm run check && npm test && node smoke.mjs"
+  }
+}
