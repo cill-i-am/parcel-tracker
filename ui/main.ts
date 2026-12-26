@@ -60,12 +60,19 @@ const def = Html.component({
   model: S.Struct({ data: Board, tab: s, selected: s, error: S.Boolean }),
   message: Msg,
 });
-const date = (value: string) =>
-  new Date(value).toLocaleDateString("en-IE", {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
+const dateOptions = {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+} as const;
+const dayMonth = new Intl.DateTimeFormat("en-IE", dateOptions);
+const date = (value: string) => {
+  const parsed = new Date(value);
+  // Intl.format throws on malformed input. Preserve the board's fallback.
+  return Number.isNaN(parsed.getTime())
+    ? parsed.toLocaleDateString("en-IE", dateOptions)
+    : dayMonth.format(parsed);
+};
 const label = (s: string) => s.replaceAll("_", " ");
 const tracker = def
   .make({
