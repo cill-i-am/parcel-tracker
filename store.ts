@@ -49,6 +49,26 @@ export class Store {
     this.env = env;
     this.tenant = tenant;
   }
+  async parcel(id: string) {
+    // Keep the tenant lookup on the ledger primary key. Return only the
+    // requested timeline across the D1 binding, even for large accounts.
+    const row = await this.env.DB.prepare(
+      `SELECT json_valid(body) AS valid,
+              json_type(body, '$.rows') AS shape,
+              (SELECT item.value FROM json_each(body, '$.rows') AS item
+               WHERE json_extract(item.value, '$.id') = ?
+               LIMIT 1) AS parcel
+       FROM ledger WHERE tenant = ?`,
+    )
+      .bind(id, this.tenant)
+      .first<{ valid: number; shape: string | null; parcel: string | null }>();
+    if (!row) return undefined;
+    if (!row.valid || row.shape !== "array") throw new StorageFailure();
+    if (row.parcel === null) return undefined;
+    const parcel: Parcel = JSON.parse(row.parcel);
+    if (parcel.id !== id) throw new StorageFailure();
+    return presentParcel(parcel);
+  }
   async load() {
     const row = await drizzle(this.env.DB)
       .select()
@@ -111,26 +131,29 @@ export class Store {
     return result;
   }
 }
+function presentParcel(parcel: Parcel) {
+  const p = view(parcel);
+  return {
+    id: p.id,
+    merchant: p.merchant,
+    status: p.status,
+    direction: p.direction,
+    carrier: p.carrier,
+    expected: p.expectedDate,
+    delivered: p.deliveredAt,
+    deadline: p.deadline,
+    closed: !!p.closedAt,
+    refund: p.refund?.status ?? null,
+    amount: p.refund?.amount ?? p.refund?.expected ?? null,
+    currency: p.currency,
+    events: p.events
+      .map(({ status, at }) => ({ status, at }))
+      .sort((a, b) => a.at.localeCompare(b.at)),
+  };
+}
 export function present(book: Book) {
-  const parcels = book.rows
-    .map(view)
-    .map((p) => ({
-      id: p.id,
-      merchant: p.merchant,
-      status: p.status,
-      direction: p.direction,
-      carrier: p.carrier,
-      expected: p.expectedDate,
-      delivered: p.deliveredAt,
-      deadline: p.deadline,
-      closed: !!p.closedAt,
-      refund: p.refund?.status ?? null,
-      amount: p.refund?.amount ?? p.refund?.expected ?? null,
-      currency: p.currency,
-      events: p.events
-        .map(({ status, at }) => ({ status, at }))
-        .sort((a, b) => a.at.localeCompare(b.at)),
-    }));
+  const parcels = book.rows.map(presentParcel);
+
   const review = Object.entries(book.state.review)
     .filter(([key]) => !book.dismissed.includes(key))
     .map(([key, v]) => ({ key, ...v }));

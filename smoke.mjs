@@ -429,6 +429,45 @@ try {
     (await rpc(reader, "tools/call", list)).structuredContent.parcels.length,
     0,
   );
+  const timeline = (token, id) =>
+    rpc(token, "tools/call", { name: "get_parcel", arguments: { id } });
+  for (const parcel of data.structuredContent.parcels) {
+    const detail = await timeline(owner, parcel.id);
+    assert.deepEqual(detail.structuredContent, { parcel });
+    assert.deepEqual(JSON.parse(detail.content[0].text), parcel);
+    assert.equal((await timeline(reader, parcel.id)).isError, true);
+  }
+  // An identical parcel ID in another workspace must resolve there only.
+  const other = new Store({ DB: db }, "other");
+  const separate = await other.load();
+  const twin = { ...first.rows[0], merchant: "Other workspace" };
+  separate.book.rows.push(twin);
+  await other.save(separate.book, separate.version);
+  assert.equal(
+    (await timeline(reader, twin.id)).structuredContent.parcel.merchant,
+    twin.merchant,
+  );
+  assert.equal(
+    (await timeline(owner, twin.id)).structuredContent.parcel.merchant,
+    first.rows[0].merchant,
+  );
+  // SQLite accepts some JSON5 inputs and resolves duplicate keys differently
+  // from JSON.parse. Neither case may return a different parcel.
+  const damaged = new Store({ DB: db }, "damaged");
+  const original = JSON.stringify(twin);
+  const mismatch = original.slice(0, -1) + ',"id":"different"}';
+  for (const body of [
+    '{"rows":{}}',
+    '{"rows":[' + original + ',]}',
+    '{"rows":[' + mismatch + ']}',
+  ]) {
+    await sql(
+      "INSERT OR REPLACE INTO ledger(tenant, version, body) VALUES(?, 1, ?)",
+      "damaged",
+      body,
+    );
+    await assert.rejects(damaged.parcel(twin.id), { _tag: "StorageFailure" });
+  }
   const uri = tools.tools.find((t) => t.name === "list_parcels")._meta.ui
     .resourceUri;
   const [{ text: html, mimeType }] = (
