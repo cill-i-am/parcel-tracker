@@ -114,6 +114,10 @@ export async function main() {
     execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     process.env.GITHUB_SHA,
   );
+  await withPreviewStage((stage) => deploy(stage, process.env, readFileSync("dist/worker.js")));
+}
+
+export async function withPreviewStage(run) {
   const { default: alchemy } = await import("alchemy");
   const { FileSystemStateStore } = await import("alchemy/state");
   // No resource adoption. Reconstruct state from the existing preview on each run.
@@ -124,7 +128,7 @@ export async function main() {
     stateStore: (s) => new FileSystemStateStore(s),
   });
   try {
-    await deploy(app.stage, process.env, readFileSync("dist/worker.js"));
+    await run(app.stage);
   } finally {
     await app.finalize();
   }

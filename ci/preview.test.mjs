@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { deploy } from "./preview.mjs";
+import { deploy, withPreviewStage } from "./preview.mjs";
 import { inspect, name } from "./schema.mjs";
 const env = {
   CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
@@ -77,7 +77,7 @@ function mock(mode) {
 }
 test("preview publishes one verified version", async () => {
   const { request, writes } = mock();
-  await deploy("preview", env, "demo", request);
+  await withPreviewStage((stage) => deploy(stage, env, "demo", request));
   assert.equal(writes.length, 1);
 });
 for (const mode of ["wrong", "cron", "error", "production"])
