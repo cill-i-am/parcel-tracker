@@ -451,6 +451,23 @@ try {
     (await timeline(owner, twin.id)).structuredContent.parcel.merchant,
     first.rows[0].merchant,
   );
+  // SQLite accepts some JSON5 inputs and resolves duplicate keys differently
+  // from JSON.parse. Neither case may return a different parcel.
+  const damaged = new Store({ DB: db }, "damaged");
+  const original = JSON.stringify(twin);
+  const mismatch = original.slice(0, -1) + ',"id":"different"}';
+  for (const body of [
+    '{"rows":{}}',
+    '{"rows":[' + original + ',]}',
+    '{"rows":[' + mismatch + ']}',
+  ]) {
+    await sql(
+      "INSERT OR REPLACE INTO ledger(tenant, version, body) VALUES(?, 1, ?)",
+      "damaged",
+      body,
+    );
+    await assert.rejects(damaged.parcel(twin.id), { _tag: "StorageFailure" });
+  }
   const uri = tools.tools.find((t) => t.name === "list_parcels")._meta.ui
     .resourceUri;
   const [{ text: html, mimeType }] = (

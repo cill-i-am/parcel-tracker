@@ -52,15 +52,22 @@ export class Store {
   async parcel(id: string) {
     // Keep the tenant lookup on the ledger primary key. Return only the
     // requested timeline across the D1 binding, even for large accounts.
-    const body = await this.env.DB.prepare(
-      `SELECT item.value
-       FROM ledger, json_each(ledger.body, '$.rows') AS item
-       WHERE ledger.tenant = ? AND json_extract(item.value, '$.id') = ?
-       LIMIT 1`,
+    const row = await this.env.DB.prepare(
+      `SELECT json_valid(body) AS valid,
+              json_type(body, '$.rows') AS shape,
+              (SELECT item.value FROM json_each(body, '$.rows') AS item
+               WHERE json_extract(item.value, '$.id') = ?
+               LIMIT 1) AS parcel
+       FROM ledger WHERE tenant = ?`,
     )
-      .bind(this.tenant, id)
-      .first<string>("value");
-    return body === null ? undefined : presentParcel(JSON.parse(body));
+      .bind(id, this.tenant)
+      .first<{ valid: number; shape: string | null; parcel: string | null }>();
+    if (!row) return undefined;
+    if (!row.valid || row.shape !== "array") throw new StorageFailure();
+    if (row.parcel === null) return undefined;
+    const parcel: Parcel = JSON.parse(row.parcel);
+    if (parcel.id !== id) throw new StorageFailure();
+    return presentParcel(parcel);
   }
   async load() {
     const row = await drizzle(this.env.DB)
