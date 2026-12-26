@@ -13,3 +13,7 @@ Open the Worker root in a browser with a passkey or the existing recovery login.
 The Mail demo reads a separate synthetic ledger. Its three-hour reconciliation uses a closed in-memory Gmail fixture transport with no network calls. Review items and candidate tests do not authorize carrier integrations. The example adapter stays inactive. The personal sample ledger and MCP client are unchanged.
 
 Run node phone.mjs after the build to test passwordless enrollment, recovery, WebAuthn rejection paths and synthetic cron replay in an isolated browser. Check the D1 prefix before applying the additive passkey schema. Never commit credentials, live data or deployment configuration.
+
+### Passkey origin and migration
+
+The preview uses its exact HTTPS Worker hostname as the relying party. Its credentials are preview-only. A permanent hostname has not been designated. Before production onboarding choose a stable controlled HTTPS hostname and use that same origin for login, registration, MCP resource and OAuth issuer base. Never widen the relying party to a shared parent domain. A hostname change requires fresh registration on the new origin. Keep verified recovery until the same member signs back in there and sees the same ledger. The test uses a virtual authenticator and a pre-existing synthetic owner. No physical-device enrollment is automated.

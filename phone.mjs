@@ -103,11 +103,52 @@ try {
   assert.equal(Object.keys(sample.book.state.candidates).length, 1);
   assert.equal((await new Store({ DB: db }, "home").load()).version, 0);
   console.log("Isolated two-page mailbox and cron replay passed");
+  const store = new Store({ DB: db }, "home");
+  const { book } = await store.load();
+  const day = (n) =>
+    new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+  const row = (merchant, status, fields) =>
+    add(book.rows, {
+      merchant,
+      dataset: "personal",
+      event: {
+        status,
+        at: new Date(Date.now() - 86400000).toISOString(),
+        source: "email_manual",
+        detail: status,
+      },
+      ...fields,
+    });
+  row("North Studio", "ordered", { orderId: "DEMO-1", expectedDate: day(2) });
+  row("River Supply", "shipped", {
+    orderId: "DEMO-2",
+    expectedDate: day(-1),
+    carrier: "dpd_ie",
+  });
+  row("Birch & Co", "return_pending", {
+    orderId: "DEMO-3",
+    direction: "outbound_return",
+    currency: "EUR",
+    expectedRefund: 42,
+    deadline: day(4),
+  });
+  row("Linen House", "delivered", { orderId: "DEMO-4", carrier: "an_post" });
+  await store.save(book, 0);
+  const snapshot = async () =>
+    JSON.stringify(
+      await db
+        .prepare(
+          "SELECT u.id,m.role,m.tenant,l.body FROM user u JOIN members m ON u.id=m.subject JOIN ledger l ON l.tenant=m.tenant WHERE u.id='preview-owner'",
+        )
+        .first(),
+    );
+  const before = await snapshot();
+  assert.equal(JSON.parse(JSON.parse(before).body).rows.length, 4);
   const browser = await chromium.launch(
     process.platform === "darwin"
       ? { channel: "chrome" }
       : {
-          args: headless.args.filter(arg=>arg!=="--disable-web-security"),
+          args: headless.args.filter((arg) => arg !== "--disable-web-security"),
           executablePath: await headless.executablePath(),
         },
   );
@@ -234,6 +275,26 @@ try {
     assert.equal(
       await db.prepare("SELECT count(*) n FROM oauthConsent").first("n"),
       0,
+    );
+    await page.goto(origin);
+    await page.getByText("North Studio").waitFor();
+    assert.equal(await snapshot(), before);
+    assert.equal(
+      await db.prepare("SELECT userId FROM passkey").first("userId"),
+      "preview-owner",
+    );
+    assert.equal(
+      await db.prepare("SELECT DISTINCT userId FROM session").first("userId"),
+      "preview-owner",
+    );
+    assert.equal(
+      await db
+        .prepare("SELECT count(*) n FROM passkey WHERE userId!='preview-owner'")
+        .first("n"),
+      0,
+    );
+    console.log(
+      "Existing user, reader membership and four records unchanged after logout and passwordless return",
     );
     const login = await req("/api/auth/sign-in/email", {
       method: "POST",
