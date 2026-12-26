@@ -49,6 +49,19 @@ export class Store {
     this.env = env;
     this.tenant = tenant;
   }
+  async parcel(id: string) {
+    // Keep the tenant lookup on the ledger primary key. Return only the
+    // requested timeline across the D1 binding, even for large accounts.
+    const body = await this.env.DB.prepare(
+      `SELECT item.value
+       FROM ledger, json_each(ledger.body, '$.rows') AS item
+       WHERE ledger.tenant = ? AND json_extract(item.value, '$.id') = ?
+       LIMIT 1`,
+    )
+      .bind(this.tenant, id)
+      .first<string>("value");
+    return body === null ? undefined : presentParcel(JSON.parse(body));
+  }
   async load() {
     const row = await drizzle(this.env.DB)
       .select()
@@ -111,26 +124,29 @@ export class Store {
     return result;
   }
 }
+function presentParcel(parcel: Parcel) {
+  const p = view(parcel);
+  return {
+    id: p.id,
+    merchant: p.merchant,
+    status: p.status,
+    direction: p.direction,
+    carrier: p.carrier,
+    expected: p.expectedDate,
+    delivered: p.deliveredAt,
+    deadline: p.deadline,
+    closed: !!p.closedAt,
+    refund: p.refund?.status ?? null,
+    amount: p.refund?.amount ?? p.refund?.expected ?? null,
+    currency: p.currency,
+    events: p.events
+      .map(({ status, at }) => ({ status, at }))
+      .sort((a, b) => a.at.localeCompare(b.at)),
+  };
+}
 export function present(book: Book) {
-  const parcels = book.rows
-    .map(view)
-    .map((p) => ({
-      id: p.id,
-      merchant: p.merchant,
-      status: p.status,
-      direction: p.direction,
-      carrier: p.carrier,
-      expected: p.expectedDate,
-      delivered: p.deliveredAt,
-      deadline: p.deadline,
-      closed: !!p.closedAt,
-      refund: p.refund?.status ?? null,
-      amount: p.refund?.amount ?? p.refund?.expected ?? null,
-      currency: p.currency,
-      events: p.events
-        .map(({ status, at }) => ({ status, at }))
-        .sort((a, b) => a.at.localeCompare(b.at)),
-    }));
+  const parcels = book.rows.map(presentParcel);
+
   const review = Object.entries(book.state.review)
     .filter(([key]) => !book.dismissed.includes(key))
     .map(([key, v]) => ({ key, ...v }));

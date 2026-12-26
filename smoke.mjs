@@ -429,6 +429,28 @@ try {
     (await rpc(reader, "tools/call", list)).structuredContent.parcels.length,
     0,
   );
+  const timeline = (token, id) =>
+    rpc(token, "tools/call", { name: "get_parcel", arguments: { id } });
+  for (const parcel of data.structuredContent.parcels) {
+    const detail = await timeline(owner, parcel.id);
+    assert.deepEqual(detail.structuredContent, { parcel });
+    assert.deepEqual(JSON.parse(detail.content[0].text), parcel);
+    assert.equal((await timeline(reader, parcel.id)).isError, true);
+  }
+  // An identical parcel ID in another workspace must resolve there only.
+  const other = new Store({ DB: db }, "other");
+  const separate = await other.load();
+  const twin = { ...first.rows[0], merchant: "Other workspace" };
+  separate.book.rows.push(twin);
+  await other.save(separate.book, separate.version);
+  assert.equal(
+    (await timeline(reader, twin.id)).structuredContent.parcel.merchant,
+    twin.merchant,
+  );
+  assert.equal(
+    (await timeline(owner, twin.id)).structuredContent.parcel.merchant,
+    first.rows[0].merchant,
+  );
   const uri = tools.tools.find((t) => t.name === "list_parcels")._meta.ui
     .resourceUri;
   const [{ text: html, mimeType }] = (

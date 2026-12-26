@@ -78,9 +78,7 @@ async function serve(
           annotations: { readOnlyHint: true },
         },
         async ({ id }) => {
-          const parcel = present((await store.load()).book).parcels.find(
-            (p) => p.id === id,
-          );
+          const parcel = await store.parcel(id);
           return parcel
             ? {
                 structuredContent: { parcel },
