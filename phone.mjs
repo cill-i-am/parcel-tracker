@@ -107,7 +107,7 @@ try {
     process.platform === "darwin"
       ? { channel: "chrome" }
       : {
-          args: headless.args,
+          args: headless.args.filter(arg=>arg!=="--disable-web-security"),
           executablePath: await headless.executablePath(),
         },
   );

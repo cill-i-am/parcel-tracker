@@ -301,7 +301,7 @@ try {
     ).ok,
   );
   console.log(
-    "Unknown member, admin scope, origin, invalid token and signup rejected. No cron configured",
+    "Unknown member, admin scope, origin, invalid token and signup rejected. No mailbox grant",
   );
 
   const reader = await login("other", "reader", "parcel:read");
