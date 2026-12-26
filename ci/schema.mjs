@@ -17,6 +17,7 @@ export const versions = files.map((file, i) => {
     [
       "01982c27941e5c962e222233351dd67debc49a4cc5dd74c8abc5c1912e2f6eb3",
       "a7a8d78918b9249b1b8c5aaa42891af9f8e5ba7dba5608334ffee00067fc2873",
+      "289bbc94be0aafdafb6176262c0240ea33600c049c67e1d2a1c55ce17fb01ec7",
     ][i],
     "Review and pin each new migration",
   );

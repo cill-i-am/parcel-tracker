@@ -3,6 +3,7 @@
   "type": "module",
   "dependencies": {
     "@better-auth/mcp": "1.7.32",
+    "@better-auth/passkey": "1.7.32",
     "@cloudflare/workers-types": "5.20261223.1",
     "@modelcontextprotocol/client": "2.6.0",
     "@modelcontextprotocol/ext-apps": "2.2.0",
@@ -29,6 +30,6 @@
     "build": "node build.mjs",
     "check": "ui/node_modules/.bin/tsrs -p . && ui/node_modules/.bin/tsrs -p ui",
     "test": "node --test --test-concurrency=2 *.test.mjs",
-    "verify": "npm run build && npm run check && npm test && node smoke.mjs"
+    "verify": "npm run build && npm run check && npm test && node smoke.mjs && node phone.mjs"
   }
 }

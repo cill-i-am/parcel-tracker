@@ -12,13 +12,13 @@ function fixture() {
 }
 test("clean and replay", async () => {
   const { query } = fixture();
-  assert.equal(await migrate(name, query), 2);
+  assert.equal(await migrate(name, query), 3);
   assert.equal(await migrate(name, query), 0);
 });
 test("upgrade preserves rows", async () => {
   const { db, query } = fixture();
   db.exec(versions[0] + "INSERT INTO ledger VALUES ('fixture',1,'{}')");
-  assert.equal(await migrate(name, query), 1);
+  assert.equal(await migrate(name, query), 2);
   assert.equal(db.prepare("SELECT count(*) n FROM ledger").get().n, 1);
 });
 test("wrong target never touches D1", async () => {
@@ -38,7 +38,7 @@ test("failure stops and replay resumes from complete prefix", async () => {
     }),
     /offline/,
   );
-  assert.equal(await migrate(name, query), 1);
+  assert.equal(await migrate(name, query), 2);
 });
 test("partial schema blocks deploy", async () => {
   const { db, query } = fixture();

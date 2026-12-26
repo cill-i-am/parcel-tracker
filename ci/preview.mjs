@@ -55,7 +55,11 @@ export async function deploy(stage, env, source, request = fetch) {
         binding("ORIGIN").text === origin &&
         binding("AUTH_SECRET").type === "secret_text",
     );
-    assert.equal((await api(worker + "/schedules")).schedules.length, 0);
+    const crons = (await api(worker + "/schedules")).schedules;
+    assert.ok(
+      crons.length === 0 ||
+        (crons.length === 1 && crons[0].cron === "0 */3 * * *"),
+    );
     return binding("REVISION").text;
   };
   await check();
@@ -114,7 +118,9 @@ export async function main() {
     execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     process.env.GITHUB_SHA,
   );
-  await withPreviewStage((stage) => deploy(stage, process.env, readFileSync("dist/worker.js")));
+  await withPreviewStage((stage) =>
+    deploy(stage, process.env, readFileSync("dist/worker.js")),
+  );
 }
 
 export async function withPreviewStage(run) {

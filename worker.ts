@@ -1,3 +1,5 @@
+import { web } from "./web.ts";
+import { runDemo } from "./sandbox.ts";
 import { z } from "zod";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import {
@@ -30,7 +32,7 @@ async function serve(
       const board = async () => {
         const data = present((await store.load()).book);
         return {
-          structuredContent: data,
+          structuredContent: { ...data, canReview: write },
           content: [
             {
               type: "text" as const,
@@ -114,6 +116,9 @@ async function serve(
   ).fetch(request);
 }
 export default {
+  async scheduled(event: { cron: string }, env: Env) {
+    if (event.cron === "0 */3 * * *") await runDemo(env);
+  },
   async fetch(request: Request, env: Env) {
     const u = new URL(request.url);
     if (
@@ -123,6 +128,15 @@ export default {
     )
       return new Response(null, { status: 403 });
     const auth = identity(env);
+    if (["/", "/pair", "/mail", "/data", "/data/mail"].includes(u.pathname)) {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      try {
+        const session = await auth.api.getSession({ headers: request.headers });
+        return await web(env, u.pathname, session?.user.id);
+      } catch {
+        return new Response("Temporarily unavailable", { status: 503 });
+      }
+    }
     if (
       u.pathname.startsWith("/api/auth/") ||
       u.pathname.startsWith("/.well-known/")

@@ -1,7 +1,7 @@
 import { Command, Component, UiSchema } from "@effect/ui";
 import { BrowserHost, Html } from "@effect/ui/html";
 import { Effect, Layer, Schema as S } from "effect";
-import { start, request } from "./bridge.ts";
+import { start, request, direct, demo } from "./bridge.ts";
 const s = S.String,
   n = S.Number,
   maybe = S.NullOr(s);
@@ -21,9 +21,12 @@ const Row = S.Struct({
   events: S.Array(S.Struct({ status: s, at: s })),
 });
 const Board = S.Struct({
+  canReview: S.Boolean,
   parcels: S.Array(Row),
   review: S.Array(S.Struct({ key: s, reason: s, when: n })),
-  candidates: S.Array(S.Struct({ name: s, source: s })),
+  candidates: S.Array(
+    S.Struct({ name: s, source: s, verified: S.optional(S.Boolean) }),
+  ),
   through: S.NullOr(n),
   retry: S.Boolean,
 });
@@ -93,7 +96,10 @@ const tracker = def
       );
       return h.main(
         h.header(
-          h.div(h.small("POST  /  TRACKER"), h.h1("Parcels")),
+          h.div(
+            h.small("SYNTHETIC PREVIEW"),
+            h.h1(demo ? "Mail demo" : "Parcels"),
+          ),
           h.button
             .disabled(busy)
             .on("click", Msg.Run({ name: "list_parcels", key: "" }))
@@ -105,10 +111,17 @@ const tracker = def
             d.retry
               ? "Sync interrupted · retry pending"
               : d.through
-                ? "Last sync · " +
+                ? "Simulated inbox · " +
                   new Date(d.through * 1000).toLocaleString("en-IE")
-                : "Mailbox not synced",
+                : "Sample data · Inbox disconnected",
           ),
+        demo
+          ? h.p
+              .class("note")
+              .children(
+                "Every three hours, sample messages are matched to orders. Open Review to see exceptions and carrier checks.",
+              )
+          : null,
         m.error
           ? h.p
               .class("alert")
@@ -134,13 +147,15 @@ const tracker = def
                     h.article(
                       h.div.class("line").children(
                         h.strong(label(v.reason)),
-                        h.button
-                          .disabled(busy)
-                          .on(
-                            "click",
-                            Msg.Run({ name: "review_parcel", key: v.key }),
-                          )
-                          .children("Acknowledge"),
+                        d.canReview
+                          ? h.button
+                              .disabled(busy)
+                              .on(
+                                "click",
+                                Msg.Run({ name: "review_parcel", key: v.key }),
+                              )
+                              .children("Acknowledge")
+                          : null,
                       ),
                       h.p(
                         "Received " +
@@ -154,7 +169,13 @@ const tracker = def
               d.candidates.map((c) =>
                 h.article(
                   h.strong(c.name),
-                  h.p("Reported by " + c.source + " · Awaiting verification"),
+                  h.p(
+                    "Reported by " +
+                      c.source +
+                      (c.verified
+                        ? " · Fixture test passed · Inactive"
+                        : " · Awaiting verification"),
+                  ),
                 ),
               ),
             )
@@ -235,6 +256,7 @@ start((value) => {
     root.textContent = "Parcel data unavailable. Use list_parcels in chat.";
   }
 }).catch(() => {
-  root.textContent =
-    "Open this view in an MCP Apps client or use list_parcels.";
+  root.textContent = direct
+    ? "Could not load parcels. Reload to retry."
+    : "Open this view in an MCP Apps client or use list_parcels.";
 });
