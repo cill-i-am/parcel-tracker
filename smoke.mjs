@@ -35,7 +35,7 @@ const req = (path, init = {}) =>
   mf.dispatchFetch(origin + path, { redirect: "manual", ...init });
 try {
   let db = await mf.getD1Database("DB");
-  for (const f of ["0001", "0002_auth"])
+  for (const f of ["0001", "0002_auth","0003_passkey"])
     await db.exec(
       readFileSync("migrations/" + f + ".sql", "utf8").replaceAll(/\n+/g, "\n"),
     );
@@ -301,7 +301,7 @@ try {
     ).ok,
   );
   console.log(
-    "Unknown member, admin scope, origin, invalid token and signup rejected. No cron configured",
+    "Unknown member, admin scope, origin, invalid token and signup rejected. No mailbox grant",
   );
 
   const reader = await login("other", "reader", "parcel:read");
