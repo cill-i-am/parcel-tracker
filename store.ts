@@ -40,8 +40,8 @@ export type Book = {
   outbox: Notice[];
   dismissed: string[];
 };
-class Conflict extends Data.TaggedError("Conflict")<{}> {}
-class StorageFailure extends Data.TaggedError("StorageFailure")<{}> {}
+class Conflict extends Data.TaggedError("Conflict") {}
+class StorageFailure extends Data.TaggedError("StorageFailure") {}
 export class Store {
   readonly env: Env;
   readonly tenant: string;

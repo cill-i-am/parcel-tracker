@@ -3,7 +3,7 @@
   "type": "module",
   "dependencies": {
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@7bff56b",
-    "effect": "4.1.6",
+    "effect": "4.2.1",
     "tsrs": "7.1.0"
   }
 }

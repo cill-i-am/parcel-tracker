@@ -344,7 +344,28 @@ try {
   console.log(
     "Synthetic migration readback: four personal records, one return. Replay and fixture contamination refused.",
   );
-  await assert.rejects(() => store.save(book, 0));
+  await assert.rejects(store.save(book, 0), { _tag: "Conflict" });
+  // Exercise both Effect failures against D1 without changing the owner ledger.
+  const retry = new Store(store.env, "retry");
+  await sql(
+    "INSERT INTO ledger(tenant, version, body) VALUES(?, 7, ?)",
+    "retry",
+    JSON.stringify(book),
+  );
+  const snapshot = await retry.load();
+  assert.equal(JSON.stringify(snapshot.book), JSON.stringify(book));
+  await assert.rejects(retry.save(snapshot.book, 6), { _tag: "Conflict" });
+  await db.exec(
+    "CREATE TRIGGER fail_retry BEFORE UPDATE ON ledger WHEN OLD.tenant = 'retry' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+  );
+  try {
+    await assert.rejects(retry.save(snapshot.book, 7), { _tag: "StorageFailure" });
+  } finally {
+    await db.exec("DROP TRIGGER fail_retry");
+  }
+  assert.deepEqual(await retry.load(), snapshot);
+  assert.equal(await retry.save(snapshot.book, 7), 8);
+  assert.deepEqual(await retry.load(), { book: snapshot.book, version: 8 });
   const clock = Math.floor(Date.now() / 1000);
   const rules = new Map([["robot@example.invalid", "IKEA"]]);
   const get = async (url) =>
@@ -475,11 +496,15 @@ try {
   ).contents;
   assert.ok(!html.includes("North Studio"));
   console.log("MCP tool scopes and isolation OK", mimeType);
-  const browser = await chromium.launch({
-    executablePath: await headless.executablePath(),
-    args: headless.args,
-    headless: true,
-  });
+  const browser = await chromium.launch(
+    process.platform === "darwin"
+      ? { channel: "chrome" }
+      : {
+          executablePath: await headless.executablePath(),
+          args: headless.args,
+          headless: true,
+        },
+  );
   try {
     const page = await browser.newPage({
       viewport: { width: 680, height: 820 },
@@ -491,6 +516,11 @@ try {
     await page.exposeFunction("call", (params) =>
       rpc(owner, "tools/call", params),
     );
+    // Give the host a non-opaque origin while keeping the frame sandboxed.
+    await page.route("https://host.invalid/", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<html></html>" }),
+    );
+    await page.goto("https://host.invalid/");
     await page.setContent(
       '<style>body{margin:0}iframe{width:100%;height:100%;border:0}</style><iframe sandbox="allow-scripts"></iframe>',
     );
