@@ -1,4 +1,4 @@
-import { adapter, detect, manualUrl } from "./adapters.ts";
+import { adapter, detect, manualUrl, type Scan } from "./adapters.ts";
 export const states = [
   "return_pending",
   "ordered",
@@ -10,10 +10,7 @@ export const states = [
   "returned",
   "refund_landed",
 ];
-type EventInput = {
-  status: string;
-  at: string;
-  detail: string;
+type EventInput = Scan & {
   source?: string;
   corrects?: string;
   amount?: number;
@@ -95,7 +92,7 @@ export function view(p: Parcel) {
         a.at.localeCompare(b.at) ||
         states.indexOf(a.status) - states.indexOf(b.status),
     );
-  const newestFirst = active.slice().reverse();
+  const newestFirst = active.reverse();
   const landed = newestFirst.find((e) => e.status === "refund_landed");
   const delivered = newestFirst.find((e) => e.status === "delivered");
   // Terminal milestones can only be undone with an explicit correction.
@@ -172,7 +169,15 @@ export function record(
     amount: input.amount,
   };
   if (
-    p.events.some(({ id, ...e }) => JSON.stringify(e) === JSON.stringify(event))
+    p.events.some(
+      (e) =>
+        e.status === event.status &&
+        e.at === event.at &&
+        e.detail === event.detail &&
+        e.source === event.source &&
+        e.corrects === event.corrects &&
+        e.amount === event.amount,
+    )
   )
     return false;
   if (p.closedAt && !event.corrects) throw Error("Closed parcel");
@@ -218,7 +223,12 @@ function fields(p: Parcel, f: Fields) {
   if (f.trackingId !== undefined)
     p.trackingId = clean(f.trackingId).toUpperCase();
   if (f.carrier !== undefined) p.carrier = f.carrier;
-  else if (p.dataset !== "personal" && p.carrier === "generic" && p.trackingId)
+  else if (
+    f.trackingId !== undefined &&
+    p.dataset !== "personal" &&
+    p.carrier === "generic" &&
+    p.trackingId
+  )
     p.carrier = detect(p.trackingId);
   adapter(p.carrier);
   if (f.manualUrl !== undefined) p.manualUrl = manualUrl(f.manualUrl);
@@ -238,7 +248,7 @@ function fields(p: Parcel, f: Fields) {
 }
 const sameMerchant = (a: Parcel, b: Parcel) =>
   a.merchant.toLowerCase() === b.merchant.toLowerCase();
-function match(all: Parcel[], p: Parcel) {
+function match(all: Parcel[], p: Parcel, omittedCarrier = false) {
   const others = all.filter((o) => o.id !== p.id);
   const tracked = others.find(
     (o) =>
@@ -253,7 +263,7 @@ function match(all: Parcel[], p: Parcel) {
       p.originalId === o.originalId &&
       (!p.trackingId ||
         !o.trackingId ||
-        (p.trackingId === o.trackingId && p.carrier === o.carrier)),
+        (p.trackingId === o.trackingId && (omittedCarrier || p.carrier === o.carrier))),
   );
   if (
     order.length > 1 ||
@@ -268,17 +278,17 @@ function match(all: Parcel[], p: Parcel) {
   return tracked ?? order[0];
 }
 export function update(all: Parcel[], p: Parcel, f: Fields) {
-  if (view(p).refund?.landedAt && f.currency && f.currency !== p.currency)
+  const draft = { ...p };
+  fields(draft, f);
+  if (draft.currency !== p.currency && view(p).refund?.landedAt)
     throw Error("Refund already recorded");
-  fields(p, f);
-  if (match(all, p)) throw Error("Identity already exists");
+  if (match(all, draft)) throw Error("Identity already exists");
   if (
-    all.some((o) => o.originalId === p.id && !sameMerchant(o, p)) ||
-    (p.originalId && !sameMerchant(find(all, p.originalId), p))
+    all.some((o) => o.originalId === p.id && !sameMerchant(o, draft)) ||
+    (p.originalId && !sameMerchant(find(all, p.originalId), draft))
   )
     throw Error("Merchant mismatch");
-  p.updatedAt = now();
-  return p;
+  return Object.assign(p, draft, { updatedAt: now() });
 }
 export function find(all: Parcel[], id: string) {
   const p = all.find((p) => p.id === id);
@@ -324,7 +334,7 @@ export function add(all: Parcel[], f: New, source?: string) {
       throw Error("Invalid original");
   } else if (p.direction !== "inbound" || p.originalId !== null)
     throw Error("Invalid direction or link");
-  const existing = match(all, p);
+  const existing = match(all, p, p.dataset === "personal" && f.carrier === undefined);
   if (existing) {
     if (p.dataset === "personal") {
       for (const key of [
@@ -343,12 +353,16 @@ export function add(all: Parcel[], f: New, source?: string) {
       )
         throw Error("Review carrier conflict");
     }
+    const draft = { ...existing, events: existing.events.slice() };
     if (!existing.trackingId && p.trackingId)
-      update(all, existing, { trackingId: p.trackingId, carrier: p.carrier });
+      update(all, draft, {
+        trackingId: p.trackingId,
+        carrier: p.dataset === "personal" ? f.carrier : p.carrier,
+      });
     if (!existing.orderId && p.orderId)
-      update(all, existing, { orderId: p.orderId });
-    record(existing, f.event, source);
-    return existing;
+      update(all, draft, { orderId: p.orderId });
+    record(draft, f.event, source);
+    return Object.assign(existing, draft);
   }
   record(p, f.event, source);
   all.push(p);
@@ -365,30 +379,23 @@ export function close(p: Parcel, reason: string, auto = false) {
 export async function refresh(p: Parcel) {
   if (p.dataset === "personal")
     throw Error("Fixture refresh disabled for personal parcels");
+  let draft: Parcel;
+  let scan: Scan;
+  let changed: boolean;
+  let status: string;
   try {
     if (!p.trackingId || p.closedAt) throw Error();
     const a = adapter(p.carrier);
-    const scan = a.normalize(await a.fetchStatus(p.trackingId));
+    scan = a.normalize(await a.fetchStatus(p.trackingId));
     if (scan.status === "refund_landed") throw Error();
-    const changed = record(p, scan, "carrier_fixture");
-    if (
-      scan.status === "delivered" &&
-      view(p).status === "delivered" &&
-      p.direction === "inbound"
-    )
-      close(p, "Confirmed delivery", true);
-    return {
-      id: p.id,
-      ok: true,
-      changed,
-      status: view(p).status,
-      summary: changed ? "Scan added" : "No change",
-    };
+    draft = { ...p, events: p.events.slice() };
+    changed = record(draft, scan, "carrier_fixture");
+    status = view(draft).status;
   } catch {
     return {
       id: p.id,
       ok: false,
-      status: view(p).status,
+      status: view({ ...p, trackingId: null }).status,
       summary: p.closedAt
         ? "Already closed"
         : !p.trackingId
@@ -396,4 +403,18 @@ export async function refresh(p: Parcel) {
           : "No valid synthetic carrier scan",
     };
   }
+  if (
+    scan.status === "delivered" &&
+    status === "delivered" &&
+    p.direction === "inbound"
+  )
+    close(draft, "Confirmed delivery", true);
+  Object.assign(p, draft);
+  return {
+    id: p.id,
+    ok: true,
+    changed,
+    status,
+    summary: changed ? "Scan added" : "No change",
+  };
 }
