@@ -11,6 +11,7 @@ const rules: Rules = new Map([
   ["market@example.invalid", "Amazon"],
   ["post@example.invalid", "An Post"],
 ]);
+const senders = "{" + [...rules.keys()].map((s) => "from:" + s).join(" ") + "}";
 const messages = [
   ["orders", "Order confirmed", "Order #DEMO-801"],
   [
@@ -33,17 +34,29 @@ export function mailbox(epoch: number): Get {
     const url = new URL(raw);
     if (url.origin !== "https://mail.example.invalid")
       throw Error("Only fixtures permitted");
-    if (url.searchParams.has("q")) {
-      const q = url.searchParams.get("q")!;
-      if (![...rules.keys()].every((s) => q.includes("from:" + s)))
+    const queries = url.searchParams.getAll("q");
+    if (queries.length) {
+      const bounds = /^after:(-?\d+) before:(-?\d+) /.exec(queries[0]);
+      if (
+        queries.length !== 1 ||
+        !bounds ||
+        !Number.isSafeInteger(Number(bounds[1])) ||
+        !Number.isSafeInteger(Number(bounds[2])) ||
+        Number(bounds[1]) >= Number(bounds[2]) ||
+        queries[0] !== bounds[0] + senders
+      )
         throw Error("Invalid scope");
       const ids = messages.map((_, i) => ({ id: "demo" + i })).reverse();
-      return url.searchParams.has("pageToken")
-        ? { messages: ids.slice(4) }
-        : { messages: ids.slice(0, 4), nextPageToken: "older" };
+      const tokens = url.searchParams.getAll("pageToken");
+      if (!tokens.length)
+        return { messages: ids.slice(0, 4), nextPageToken: "older" };
+      if (tokens.length === 1 && tokens[0] === "older")
+        return { messages: ids.slice(4) };
+      throw Error("Invalid page token");
     }
     const id = url.pathname.split("/").at(-1)!;
-    const i = Number(id.slice(4));
+    const i = messages.findIndex((_, index) => id === "demo" + index);
+    if (i < 0) throw Error("Invalid message ID");
     const [sender, subject, body] = messages[i];
     return {
       id,
