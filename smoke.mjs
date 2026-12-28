@@ -1,7 +1,10 @@
+import { files } from "./ci/schema.mjs";
+import { html as resourceHtml } from "./dist/resource.ts";
+import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { initialLoad, project } from "./cutover.ts";
 import headless from "@sparticuz/chromium";
 import { Miniflare } from "miniflare";
-import { readFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { hashPassword } from "better-auth/crypto";
 import { createHash, randomBytes } from "node:crypto";
@@ -10,6 +13,9 @@ import assert from "node:assert/strict";
 import { Store } from "./store.ts";
 import { add } from "./app/domain.ts";
 import { chromium } from "playwright";
+
+import { rpcResult, authorizationCode } from "./ci/rpc.mjs";
+
 const origin = "https://parcels.example.invalid",
   resource = origin + "/mcp",
   redirect = "https://client.example.invalid/cb";
@@ -20,7 +26,6 @@ const opts = {
   compatibilityDate: "2026-05-01",
   compatibilityFlags: ["nodejs_compat"],
   d1Databases: ["DB"],
-  d1Persist: mkdtempSync(tmpdir() + "/parcel-test-"),
   bindings: {
     ORIGIN: origin,
     AUTH_SECRET: rand(),
@@ -29,15 +34,17 @@ const opts = {
     SECRET: rand(),
     VAULT: rand(),
   },
+  d1Persist: mkdtempSync(tmpdir() + "/parcel-test-"),
 };
-let mf = new Miniflare(opts);
+let mf;
 const req = (path, init = {}) =>
   mf.dispatchFetch(origin + path, { redirect: "manual", ...init });
 try {
+  mf = new Miniflare(opts);
   let db = await mf.getD1Database("DB");
-  for (const f of ["0001", "0002_auth","0003_passkey"])
+  for (const f of files)
     await db.exec(
-      readFileSync("migrations/" + f + ".sql", "utf8").replaceAll(/\n+/g, "\n"),
+      readFileSync("migrations/" + f, "utf8").replaceAll(/\n+/g, "\n"),
     );
   const sql = (s, ...a) =>
     db
@@ -88,11 +95,11 @@ try {
     );
   }
   const unauth = await req("/mcp", { method: "POST" });
-  console.log("unauth", unauth.status, unauth.headers.get("www-authenticate"));
   assert.equal(unauth.status, 401);
-  const metadata = await (
-    await req("/.well-known/oauth-protected-resource/mcp")
-  ).json();
+  const challenge = unauth.headers.get("www-authenticate");
+  const path = "/.well-known/oauth-protected-resource/mcp";
+  assert.equal(challenge, `Bearer resource_metadata="${origin + path}", scope="parcel:read"`);
+  const metadata = await (await req(path)).json();
   assert.equal(metadata.resource, resource);
   console.log("resource", metadata.authorization_servers);
   const issuer = metadata.authorization_servers[0];
@@ -132,7 +139,7 @@ try {
     const auth = await req("/api/auth/oauth2/authorize?" + q, {
       headers: { cookie },
     });
-    let dest = auth.headers.get("location") ?? (await auth.clone().json()).url;
+    const dest = auth.headers.get("location") ?? (await auth.clone().json()).url;
     if (!dest)
       throw Error("authorize " + auth.status + " " + (await auth.json()).code);
     const u = new URL(dest, origin);
@@ -160,13 +167,12 @@ try {
           " " +
           Object.keys(result),
       );
-    const redirectURL = new URL(result.url);
-    assert.equal(redirectURL.searchParams.get("state") === state, true);
+    const code = authorizationCode(result.url, redirect, state);
     const token = await req("/api/auth/oauth2/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        code: redirectURL.searchParams.get("code"),
+        code,
         client_id: client,
         redirect_uri: redirect,
         resource,
@@ -176,10 +182,14 @@ try {
     });
     const data = await token.json();
     if (wrong) {
-      assert.ok(!token.ok);
+      assert.equal(token.status, 400);
+      assert.equal(data.error, "invalid_grant");
+      assert.equal(data.error_description, "code verification failed");
+      for (const key of ["access_token", "refresh_token", "id_token"])
+        assert.ok(!(key in data));
       return;
     }
-    if (!data.access_token)
+    if (!token.ok || !data.access_token)
       throw Error(
         "token " +
           token.status +
@@ -191,7 +201,9 @@ try {
     const claims = decodeJwt(data.access_token);
     assert.equal(claims.iss, issuer);
     assert.ok([claims.aud].flat().includes(resource));
-    assert.ok(claims.exp - claims.iat <= 900);
+    assert.ok(Number.isFinite(claims.iat) && Number.isFinite(claims.exp));
+    const lifetime = claims.exp - claims.iat;
+    assert.ok(lifetime > 0 && lifetime <= 900);
     return data.access_token;
   };
   const owner = await login("home");
@@ -216,7 +228,7 @@ try {
     { code: "ERR_JWT_EXPIRED" },
   );
   console.log(
-    "PKCE verifier rejection and success. Signing keys reject different issuer, different audience and simulated expiry.",
+    "JWT verified. Wrong issuer, wrong audience and simulated expiry rejected.",
   );
   const modern = await req("/mcp", {
     method: "POST",
@@ -243,9 +255,8 @@ try {
       },
     }),
   });
-  const modernData = await modern.text();
-  if (!modern.ok || !modernData.includes("list_parcels"))
-    throw Error("modern " + modern.status + " " + modernData.slice(0, 210));
+  const modernData = await rpcResult(modern, 5, "tools/list");
+  assert.ok(modernData.tools.some((tool) => tool.name === "list_parcels"));
   console.log("MCP 2026-07-28 tools/list OK");
   const outsider = await login("outsider", "reader", "parcel:read");
   assert.equal(
@@ -287,25 +298,25 @@ try {
     ).status,
     401,
   );
-  assert.ok(
-    !(
-      await req("/api/auth/sign-up/email", {
-        method: "POST",
-        headers: { "content-type": "application/json", Origin: origin },
-        body: JSON.stringify({
-          name: "Test",
-          email: "new@example.invalid",
-          password: pw,
-        }),
-      })
-    ).ok,
+  const email = "new@example.invalid";
+  const signup = await req("/api/auth/sign-up/email", {
+    method: "POST",
+    headers: { "content-type": "application/json", Origin: origin },
+    body: JSON.stringify({ name: "Test", email, password: pw }),
+  });
+  assert.equal(signup.status, 400);
+  assert.equal((await signup.json()).code, "EMAIL_PASSWORD_SIGN_UP_DISABLED");
+  assert.equal(
+    await db.prepare("SELECT id FROM user WHERE email=?").bind(email).first(),
+    null,
   );
   console.log(
-    "Unknown member, admin scope, origin, invalid token and signup rejected. No mailbox grant",
+    "Nonmember, POST /connect, untrusted origin, invalid token and signup rejected.",
   );
 
   const reader = await login("other", "reader", "parcel:read");
   await login("outsider", "app", "parcel:read", true);
+  console.log("PKCE accepted the valid verifier and rejected the wrong verifier.");
   const store = new Store({ DB: db }, "home");
   const { book } = await store.load();
   const day = (n) =>
@@ -337,9 +348,12 @@ try {
   });
   row("Linen House", "delivered", { orderId: "DEMO-4", carrier: "an_post" });
   assert.equal(await initialLoad(store, book.rows), 4);
-  await assert.rejects(() => initialLoad(store, book.rows));
-  assert.throws(() =>
-    project(book.rows.map((r) => ({ ...r, dataset: "synthetic" }))),
+  await assert.rejects(() => initialLoad(store, book.rows), {
+    message: "Destination already populated",
+  });
+  assert.throws(
+    () => project(book.rows.map((r) => ({ ...r, dataset: "synthetic" }))),
+    { message: "Review normalized source shape" },
   );
   console.log(
     "Synthetic migration readback: four personal records, one return. Replay and fixture contamination refused.",
@@ -406,7 +420,23 @@ try {
   assert.equal(first.outbox.length, 1);
   assert.equal(Object.keys(first.state.candidates).length, 1);
   assert.equal(Object.keys(first.state.review).length, 1);
+  const parcel = first.rows.find((row) => row.orderId === "DEMO-77");
+  assert.equal(parcel?.merchant, "IKEA");
+  assert.deepEqual(Object.values(first.state.candidates), [
+    { name: "Example Express", source: "IKEA" },
+  ]);
+  assert.equal(Object.values(first.state.review)[0].reason, "unknown_carrier");
+  const event = parcel.events.at(-1);
+  assert.equal(event.status, "ordered");
+  assert.deepEqual(first.outbox[0], {
+    id: event.id,
+    parcel: parcel.id,
+    kind: "parcel.status_changed",
+    status: "ordered",
+    at: event.at,
+  });
   await mf.dispose();
+  mf = undefined;
   mf = new Miniflare(opts);
   db = await mf.getD1Database("DB");
   const restarted = new Store({ DB: db }, "home");
@@ -424,15 +454,7 @@ try {
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
-    const data = await r.text();
-    if (!r.ok)
-      throw Error(method + " HTTP " + r.status + " " + data.slice(0, 90));
-    const parsed = JSON.parse(
-      data.startsWith("event:") ? data.split("data: ")[1].trim() : data,
-    );
-    if (parsed.error)
-      throw Error(method + " RPC " + parsed.error.message.slice(0, 100));
-    return parsed.result;
+    return rpcResult(r, 1, method);
   };
   const init = await rpc(owner, "initialize", {
     protocolVersion: "2025-11-25",
@@ -441,8 +463,17 @@ try {
   });
   console.log("MCP initialized", init.protocolVersion);
   const tools = await rpc(owner, "tools/list");
-  assert.equal(tools.tools.length, 3);
-  assert.equal((await rpc(reader, "tools/list")).tools.length, 2);
+  const names = (result) => result.tools.map((tool) => tool.name).sort();
+  const readTools = ["get_parcel", "list_parcels"];
+  assert.deepEqual(names(tools), [...readTools, "review_parcel"]);
+  assert.deepEqual(names(await rpc(reader, "tools/list")), readTools);
+  await assert.rejects(
+    rpc(reader, "tools/call", {
+      name: "review_parcel",
+      arguments: { key: "0".repeat(64) },
+    }),
+    { code: -32602, message: "tools/call RPC Tool review_parcel not found" },
+  );
   const list = { name: "list_parcels", arguments: {} };
   const data = await rpc(owner, "tools/call", list);
   assert.equal(data.structuredContent.parcels.length, 5);
@@ -456,7 +487,10 @@ try {
     const detail = await timeline(owner, parcel.id);
     assert.deepEqual(detail.structuredContent, { parcel });
     assert.deepEqual(JSON.parse(detail.content[0].text), parcel);
-    assert.equal((await timeline(reader, parcel.id)).isError, true);
+    assert.deepEqual(await timeline(reader, parcel.id), {
+      isError: true,
+      content: [{ type: "text", text: "Unknown parcel" }],
+    });
   }
   // An identical parcel ID in another workspace must resolve there only.
   const other = new Store({ DB: db }, "other");
@@ -491,10 +525,12 @@ try {
   }
   const uri = tools.tools.find((t) => t.name === "list_parcels")._meta.ui
     .resourceUri;
-  const [{ text: html, mimeType }] = (
-    await rpc(owner, "resources/read", { uri })
-  ).contents;
-  assert.ok(!html.includes("North Studio"));
+  const { contents } = await rpc(owner, "resources/read", { uri });
+  assert.equal(contents.length, 1);
+  assert.equal(contents[0].uri, uri);
+  const [{ text: html, mimeType }] = contents;
+  assert.equal(mimeType, RESOURCE_MIME_TYPE);
+  assert.equal(html, resourceHtml);
   console.log("MCP tool scopes and isolation OK", mimeType);
   const browser = await chromium.launch(
     process.platform === "darwin"
@@ -510,9 +546,10 @@ try {
       viewport: { width: 680, height: 820 },
     });
     page.setDefaultTimeout(4500);
-    page.on("pageerror", (e) =>
-      console.log("UI error", e.message.slice(0, 100)),
-    );
+    page.on("pageerror", (e) => {
+      process.exitCode = 1;
+      console.log("UI error", e.message.slice(0, 100));
+    });
     await page.exposeFunction("call", (params) =>
       rpc(owner, "tools/call", params),
     );
@@ -553,7 +590,8 @@ try {
     );
     const frame = page.frameLocator("iframe");
     await frame.getByText("North Studio").click();
-    await frame.locator("li").first().waitFor();
+    await frame.locator("article").filter({ hasText: "North Studio" })
+      .locator("li").filter({ hasText: "· ordered" }).waitFor();
     await page.screenshot({ path: "parcels.png" });
     await page.evaluate(() =>
       document.querySelector("iframe").contentWindow.postMessage(
@@ -568,6 +606,8 @@ try {
     await frame.locator("html[data-theme=dark]").waitFor();
     await page.setViewportSize({ width: 375, height: 740 });
     await frame.getByText("Returns", { exact: true }).click();
+    await frame.locator("article").filter({ hasText: "Birch & Co" })
+      .locator("small").filter({ hasText: "· Return" }).waitFor();
     assert.equal(await frame.locator("article").count(), 1);
     await frame.getByText(/Review ·/).click();
     await frame.getByText("Example Express").waitFor();
@@ -584,5 +624,9 @@ try {
     await browser.close();
   }
 } finally {
-  await mf.dispose();
+  try {
+    await mf?.dispose();
+  } finally {
+    rmSync(opts.d1Persist, { recursive: true, force: true });
+  }
 }
