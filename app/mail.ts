@@ -1,3 +1,4 @@
+import { Predicate } from "effect";
 import { add, record, update, type Parcel } from "./domain.ts";
 export type Brand =
   "IKEA" | "Harry Corry" | "Amazon" | "Scatter Box" | "DPD" | "An Post";
@@ -37,11 +38,19 @@ async function fingerprint(id: string) {
     b.toString(16).padStart(2, "0"),
   ).join("");
 }
-function text(p: Part): string {
-  if (p.filename) return "";
+function text(p: Part): string | undefined {
+  if (
+    p.filename ||
+    p.headers?.some(
+      (h) =>
+        h.name.toLowerCase() === "content-disposition" &&
+        /^\s*attachment\b/i.test(h.value),
+    )
+  )
+    return "";
   if (p.mimeType === "text/plain" && p.body?.data) {
     const data = p.body.data;
-    if (data.length > 100000) return "";
+    if (data.length > 100000) return;
     return new TextDecoder().decode(
       Uint8Array.from(atob(data.replace(/-/g, "+").replace(/_/g, "/")), (c) =>
         c.charCodeAt(0),
@@ -49,7 +58,13 @@ function text(p: Part): string {
     );
   }
   if (!p.mimeType?.startsWith("multipart/")) return "";
-  return p.parts?.map(text).filter(Boolean).join("\n") ?? "";
+  const parts: string[] = [];
+  for (const child of p.parts ?? []) {
+    const value = text(child);
+    if (value === undefined) return;
+    if (value) parts.push(value);
+  }
+  return parts.join("\n");
 }
 function sender(p: Part, rules: Rules) {
   const headers = (name: string) =>
@@ -101,13 +116,15 @@ function ingest(
   const hits = signals.filter(([, re]) => re.test(title));
   if (
     hits.length !== 1 ||
-    /\b(?:not|failed|cancelled|if|attempt|pending|will|never)\b|\?|^(?:re|fw|fwd):/i.test(
+    /\b(?:not|failed|cancelled|canceled|unsuccessful|if|attempt|pending|will|never)\b|\?|^(?:re|fw|fwd):/i.test(
       title,
     )
   )
     return "uncertain_status";
   const status = hits[0][0];
-  const body = title + "\n" + text(m.payload);
+  const inline = text(m.payload);
+  if (inline === undefined) return "oversized_body";
+  const body = title + "\n" + inline;
   // Candidate names are inert labels. Never interpret a link, path or instruction.
   const labels = [
     ...body.matchAll(/^(?:carrier|courier|delivered by):[ \t]*([^\r\n]+)/gim),
@@ -179,8 +196,7 @@ function ingest(
     amount: undefined as number | undefined,
   };
   if (!p) {
-    if (carrier || outbound || !["ordered", "shipped"].includes(status))
-      return "unmatched";
+    if (carrier || !["ordered", "shipped"].includes(status)) return "unmatched";
     add(
       all,
       {
@@ -208,10 +224,11 @@ function ingest(
   if (status === "refund_landed") {
     const amounts = [
       ...body.matchAll(
-        /\b[Rr]efund amount:\s*([A-Z]{3})\s+(\d{1,7}\.\d{2})(?!\d)/g,
+        /\b[Rr]efund amount:\s*([A-Z]{3})\s+(\d{1,7}\.\d{2})[ \t]*\r?$/gm,
       ),
     ];
     if (
+      body.match(/\brefund amount:/gi)?.length !== 1 ||
       amounts.length !== 1 ||
       p.currency !== amounts[0][1] ||
       Number(amounts[0][2]) !== p.expectedRefund
@@ -225,6 +242,7 @@ function ingest(
   if (prior.length) {
     if (trackingId && !p.trackingId) return "new_tracking_on_replay";
     if (prior.some((e) => e.amount !== event.amount)) return "check_amount";
+    if (carrier && p.carrier === "generic") update(all, p, { carrier });
     return;
   }
   const rank = ["ordered", "shipped", "out_for_delivery", "delivered"];
@@ -273,15 +291,15 @@ export async function sync(
       fields: "nextPageToken,messages(id),resultSizeEstimate",
     });
     if (next) params.set("pageToken", next);
-    const page = (await get(base + "?" + params)) as {
-      messages?: { id: string }[];
-      nextPageToken?: string;
-      resultSizeEstimate?: number;
-    };
-    if (!Array.isArray(page.messages) && page.resultSizeEstimate !== 0)
-      throw Error("Invalid page");
-    for (const { id } of page.messages ?? []) {
-      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw Error("Invalid message");
+    const page = await get(base + "?" + params);
+    if (!Predicate.isObject(page)) throw Error("Invalid page");
+    const messages =
+      !("messages" in page) && page.resultSizeEstimate === 0 ? [] : page.messages;
+    if (!Array.isArray(messages)) throw Error("Invalid page");
+    for (const item of messages) {
+      const id = Predicate.isObject(item) ? item.id : undefined;
+      if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id))
+        throw Error("Invalid message");
       ids.add(id);
     }
     if (
@@ -291,8 +309,8 @@ export async function sync(
       throw Error("Invalid cursor");
     next = page.nextPageToken ?? "";
   } while (next);
-  // Gmail typically returns newest first. Older evidence should create the order before later milestones.
-  for (const id of [...ids].reverse()) {
+  const pending: { key: string; m: Message; ms: number }[] = [];
+  for (const id of ids) {
     const key = await fingerprint(id);
     if (state.seen[key] !== undefined || state.review[key]) continue;
     const m = (await get(
@@ -302,11 +320,25 @@ export async function sync(
     if (m.id !== id || !Number.isSafeInteger(ms) || !m.payload)
       throw Error("Incomplete message");
     if (ms < start * 1000 || ms >= end * 1000) continue;
-    const copy = JSON.parse(JSON.stringify(rows)) as Parcel[];
+    pending.push({ key, m, ms });
+  }
+  pending.sort((a, b) => a.ms - b.ms || (a.m.id < b.m.id ? -1 : a.m.id > b.m.id ? 1 : 0));
+  for (const { key, m, ms } of pending) {
+    const copy: Parcel[] = JSON.parse(JSON.stringify(rows));
     let reason;
     try {
       reason = ingest(copy, m, rules, new Date(ms).toISOString(), state);
-    } catch {
+    } catch (error) {
+      if (
+        !(error instanceof DOMException && error.name === "InvalidCharacterError") &&
+        !(error instanceof Error && [
+          "Ambiguous identity",
+          "Identity already exists",
+          "Merchant mismatch",
+          "Check refund details",
+        ].includes(error.message))
+      )
+        throw error;
       reason = "validation_conflict";
     }
     if (reason) {
