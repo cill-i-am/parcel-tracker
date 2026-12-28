@@ -1,6 +1,6 @@
 import { Command, Component, UiSchema } from "@effect/ui";
 import { BrowserHost, Html } from "@effect/ui/html";
-import { Effect, Layer, Schema as S } from "effect";
+import { Effect, Schema as S } from "effect";
 import { start, request, direct, demo } from "./bridge.ts";
 const s = S.String,
   n = S.Number,
@@ -35,8 +35,9 @@ const Msg = UiSchema.TaggedEnum({
   Toggle: { id: s },
   Filter: { tab: s },
   Run: { name: s, key: s },
-  Loaded: { data: Board },
-  Failed: {},
+  Pushed: { data: Board },
+  Loaded: { data: Board, key: s },
+  Failed: { key: s },
 });
 class Load extends Command.Service<Load>()("parcels/Load", {
   args: { name: s, key: s },
@@ -47,8 +48,8 @@ class Load extends Command.Service<Load>()("parcels/Load", {
     Effect.succeed(({ name, key }) =>
       Effect.tryPromise(() => request(name, key).then(decode)).pipe(
         Effect.match({
-          onSuccess: (data) => Msg.Loaded({ data }),
-          onFailure: () => Msg.Failed(),
+          onSuccess: (data) => Msg.Loaded({ data, key }),
+          onFailure: () => Msg.Failed({ key }),
         }),
       ),
     ),
@@ -57,7 +58,13 @@ class Load extends Command.Service<Load>()("parcels/Load", {
 const def = Html.component({
   name: "Parcels",
   props: S.Struct({ data: Board }),
-  model: S.Struct({ data: Board, tab: s, selected: s, error: S.Boolean }),
+  model: S.Struct({
+    data: Board,
+    tab: s,
+    selected: s,
+    error: S.Boolean,
+    pending: S.Boolean,
+  }),
   message: Msg,
 });
 const dateOptions = {
@@ -66,7 +73,7 @@ const dateOptions = {
   timeZone: "UTC",
 } as const;
 const dayMonth = new Intl.DateTimeFormat("en-IE", dateOptions);
-const date = (value: string) => {
+const date = (value: string | number) => {
   const parsed = new Date(value);
   // Intl.format throws on malformed input. Preserve the board's fallback.
   return Number.isNaN(parsed.getTime())
@@ -81,26 +88,36 @@ const tracker = def
       tab: "Open",
       selected: "",
       error: false,
+      pending: false,
     }),
     update: {
       Toggle: ($, { id }) =>
         $.evolve({ selected: $.model.selected === id ? "" : id }),
       Filter: ($, { tab }) => $.evolve({ tab }),
       Run: ($, { name, key }) =>
-        $.evolve({ error: false }).run(Load.make({ name, key })),
-      Loaded: ($, { data }) => $.evolve({ data, error: false }),
-      Failed: ($) => $.evolve({ error: true }),
+        $.evolve({ error: false, pending: true }).run(Load.make({ name, key })),
+      // A push supersedes a refresh, but an acknowledgement still settles its own key.
+      Pushed: ($, { data }) => $.evolve({ data, error: false, pending: false }),
+      Loaded: ($, { data, key }) => {
+        if ($.model.pending) return $.evolve({ data, pending: false });
+        if (!key) return $.model;
+        const current = $.model.data;
+        return $.evolve({
+          data: { ...current, review: current.review.filter((r) => r.key !== key) },
+        });
+      },
+      Failed: ($, { key }) =>
+        $.model.pending || key ? $.evolve({ error: true, pending: false }) : $.model,
     },
     view: def.view((h, m) => {
       const d = m.data,
         busy = h.isRunning(Load);
-      const rows = d.parcels.filter((p) =>
+      const rows =
         m.tab === "Returns"
-          ? p.direction === "outbound_return"
+          ? d.parcels.filter((p) => p.direction === "outbound_return")
           : m.tab === "Open"
-            ? !p.closed
-            : true,
-      );
+            ? d.parcels.filter((p) => !p.closed)
+            : d.parcels;
       return h.main(
         h.header(
           h.div(
@@ -166,7 +183,7 @@ const tracker = def
                       ),
                       h.p(
                         "Received " +
-                          date(new Date(v.when * 1000).toISOString()) +
+                          date(v.when * 1000) +
                           " · No change applied",
                       ),
                     ),
@@ -249,21 +266,33 @@ const tracker = def
   })
   .pipe(Component.provide(Load.layer));
 const root = document.getElementById("app")!;
-let mounted = false;
+const reload = "Could not load parcels. Reload to retry.";
+let deliver: ((data: typeof Board.Type) => void) | undefined;
 start((value) => {
-  if (mounted) return;
+  let data: typeof Board.Type;
   try {
-    const data = decode(value);
-    mounted = true;
-    root.textContent = "";
-    Layer.launch(BrowserHost.mount(tracker, { data }, root)).pipe(
-      Effect.runFork,
-    );
+    data = decode(value);
   } catch {
-    root.textContent = "Parcel data unavailable. Use list_parcels in chat.";
+    if (!deliver)
+      root.textContent = direct
+        ? reload
+        : "Parcel data unavailable. Use list_parcels in chat.";
+    return;
   }
+  if (deliver) return deliver(data);
+  root.textContent = "";
+  let latest = data;
+  deliver = (next) => {
+    latest = next;
+  };
+  Effect.gen(function* () {
+    const mounted = yield* BrowserHost.mountEffect(tracker, { data }, root);
+    deliver = (next) => mounted.send(Msg.Pushed({ data: next }));
+    if (latest !== data) deliver(latest);
+    yield* Effect.never;
+  }).pipe(Effect.scoped, Effect.runFork);
 }).catch(() => {
   root.textContent = direct
-    ? "Could not load parcels. Reload to retry."
+    ? reload
     : "Open this view in an MCP Apps client or use list_parcels.";
 });
