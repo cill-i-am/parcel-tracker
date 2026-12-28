@@ -14,10 +14,7 @@ const html =
   "</style><div id=app>Waiting for parcel data…</div><script>" +
   browser.outputFiles[0].text.replaceAll("</script", "<\\/script") +
   "</script>";
-writeFileSync(
-  "dist/resource.ts",
-  "export const html:string=" + JSON.stringify(html),
-);
+writeFileSync("dist/resource.ts", "export const html=" + JSON.stringify(html));
 await build({
   entryPoints: ["worker.ts"],
   bundle: true,

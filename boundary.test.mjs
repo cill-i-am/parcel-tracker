@@ -19,6 +19,15 @@ test("only reviewer inputs create inert synthetic adapters", async () => {
   );
   await assert.rejects(c.adapter.fetchStatus("UNSUPPORTED"));
   assert.throws(() => c.adapter.normalize({ code: "UNKNOWN" }));
+  const other = buildCandidate({ ...spec, code: "DISPATCHED" }, docs);
+  for (const [candidate, foreign] of [[c, other], [other, c]]) {
+    const { adapter, fixture } = candidate;
+    const scan = adapter.normalize(fixture);
+    assert.deepEqual(adapter.normalize(fixture), scan);
+    assert.throws(() => adapter.normalize(foreign.fixture));
+    assert.throws(() => adapter.normalize({ ...fixture, time: "invalid" }));
+    assert.throws(() => adapter.normalize({ ...fixture, extra: true }));
+  }
   assert.throws(() =>
     buildCandidate({ ...spec, documentation: "https://other.invalid/" }, docs),
   );
@@ -43,7 +52,7 @@ test("email links, invalid names and instructions never become adapters", async 
       const id = url.split("/").at(-1).split("?")[0];
       return {
         id,
-        internalDate: "1740000000000",
+        internalDate: String(1740000000000 - Number(id)),
         payload: {
           mimeType: "text/plain",
           headers: [
@@ -55,9 +64,7 @@ test("email links, invalid names and instructions never become adapters", async 
             { name: "Subject", value: "Order confirmation" },
           ],
           body: {
-            data: btoa(
-              "Carrier: " + names[id] + "\\nOrder #TEST1".replace("\\n", "\n"),
-            ),
+            data: btoa("Carrier: " + names[id] + "\nOrder #TEST1"),
           },
         },
       };
@@ -67,6 +74,8 @@ test("email links, invalid names and instructions never become adapters", async 
   );
   assert.equal(rows.length, 0);
   assert.equal(result.flagged, 3);
-  assert.equal(Object.keys(state.candidates).length, 1);
+  assert.deepEqual(state.candidates, {
+    "carrier:north express": { name: "north express", source: "IKEA" },
+  });
   assert.doesNotMatch(JSON.stringify(state), /ignore|bad.invalid/i);
 });

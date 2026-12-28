@@ -12,7 +12,7 @@ Open the Worker root in a browser with a passkey or the existing recovery login.
 
 The Mail demo reads a separate synthetic ledger. Its three-hour reconciliation uses a closed in-memory Gmail fixture transport with no network calls. Review items and candidate tests do not authorize carrier integrations. The example adapter stays inactive. The personal sample ledger and MCP client are unchanged.
 
-Run node phone.mjs after the build to test passwordless enrollment, recovery, WebAuthn rejection paths and synthetic cron replay in an isolated browser. Check the D1 prefix before applying the additive passkey schema. Never commit credentials, live data or deployment configuration.
+`npm run verify` includes the isolated browser test for passwordless enrollment, recovery, WebAuthn rejection paths and synthetic cron replay. After building, you can optionally run it on its own with `node phone.mjs`. Check the D1 prefix before applying the additive passkey schema. Never commit credentials, live data or deployment configuration.
 
 ### Passkey origin and migration
 
