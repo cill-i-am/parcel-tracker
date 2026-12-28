@@ -16,6 +16,7 @@ export async function deploy(stage, env, source, request = fetch) {
       env.GITHUB_REPOSITORY === "cill-i-am/parcel-tracker" &&
       env.GITHUB_REF === "refs/heads/main" &&
       env.GITHUB_EVENT_NAME === "push",
+    "Invalid preview context",
   );
   assert.ok(
     token &&
@@ -40,7 +41,16 @@ export async function deploy(stage, env, source, request = fetch) {
   };
   const worker = "/workers/scripts/" + name;
   const database = "/d1/database/" + db;
-  const check = async () => {
+  const schedules = worker + "/schedules";
+  const cron = "0 */3 * * *";
+  const checkSchedule = async () => {
+    const { schedules: crons } = await api(schedules);
+    assert.ok(
+      Array.isArray(crons) && crons.length === 1 && crons[0]?.cron === cron,
+      "Invalid preview schedule",
+    );
+  };
+  const checkBindings = async () => {
     const { bindings } = await api(worker + "/settings");
     assert.deepEqual(bindings.map((b) => b.name).sort(), [
       "AUTH_SECRET",
@@ -54,15 +64,12 @@ export async function deploy(stage, env, source, request = fetch) {
         binding("DB").type === "d1" &&
         binding("ORIGIN").text === origin &&
         binding("AUTH_SECRET").type === "secret_text",
-    );
-    const crons = (await api(worker + "/schedules")).schedules;
-    assert.ok(
-      crons.length === 0 ||
-        (crons.length === 1 && crons[0].cron === "0 */3 * * *"),
+      "Invalid preview bindings",
     );
     return binding("REVISION").text;
   };
-  await check();
+  await checkBindings();
+  await checkSchedule();
   const info = await api(database);
   assert.ok(info.uuid === db && info.name === name);
   await migrate(info.name, async (sql) => {
@@ -71,7 +78,10 @@ export async function deploy(stage, env, source, request = fetch) {
       "POST",
       JSON.stringify({ sql }),
     );
-    assert.ok(result.length && result.every((row) => row.success));
+    assert.ok(
+      result.length && result.every((row) => row.success),
+      "Preview D1 query failed",
+    );
     return result[0].results;
   });
   const form = new FormData();
@@ -97,13 +107,15 @@ export async function deploy(stage, env, source, request = fetch) {
     "worker.js",
   );
   const result = await api(worker, "PUT", form);
-  assert.equal(await check(), sha);
+  assert.equal(await checkBindings(), sha);
+  await checkSchedule();
   const versions = (await api(worker + "/deployments")).deployments[0].versions;
   assert.ok(
     versions.length === 1 &&
       versions[0].percentage === 100 &&
       versions[0].version_id.replaceAll("-", "") ===
         result.deployment_id.replaceAll("-", ""),
+    "Unexpected preview deployment",
   );
   assert.equal(
     (await request(origin + "/mcp", { method: "POST", redirect: "error" }))
