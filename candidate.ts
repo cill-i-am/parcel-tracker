@@ -33,6 +33,10 @@ export function buildCandidate(
   )
     throw Error("Check official reference independently");
   const fixture = { code: s.code, time: "2026-01-01T10:00:00Z" };
+  const scanSchema = z.strictObject({
+    code: z.literal(s.code),
+    time: z.iso.datetime(),
+  });
   const adapter: Adapter = {
     detect: () => false,
     async fetchStatus(id) {
@@ -40,9 +44,7 @@ export function buildCandidate(
       return fixture;
     },
     normalize(input) {
-      const scan = z
-        .strictObject({ code: z.literal(s.code), time: z.iso.datetime() })
-        .parse(input);
+      const scan = scanSchema.parse(input);
       return { status: s.status, at: scan.time, detail: s.status };
     },
   };
