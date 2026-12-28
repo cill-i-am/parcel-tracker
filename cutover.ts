@@ -1,6 +1,6 @@
 // Offline operator helper only. No Worker route and no file or mail access.
 import { z } from "zod";
-import { add, view, type Parcel } from "./app/domain.ts";
+import { add, type Parcel } from "./app/domain.ts";
 import type { Store } from "./store.ts";
 const id = z.string().uuid(),
   stamp = z.iso.datetime(),
@@ -92,9 +92,10 @@ export async function initialLoad(store: Store, source: unknown) {
   const { book, version } = await store.load();
   if (version !== 0) throw Error("Destination already populated");
   book.rows = rows;
+  const expected = JSON.stringify(rows);
   await store.save(book, 0);
   const actual = (await store.load()).book.rows;
-  if (JSON.stringify(actual.map(view)) !== JSON.stringify(rows.map(view)))
+  if (JSON.stringify(actual) !== expected)
     throw Error("Verify destination before proceeding");
   return actual.length;
 }
