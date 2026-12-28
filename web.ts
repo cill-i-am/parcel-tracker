@@ -59,8 +59,12 @@ export async function web(env: Env, path: string, subject?: string) {
   const demo = path.endsWith("/mail");
   if (data) {
     const store = new Store(env, demo ? sandbox : member.tenant);
-    if (demo && !(await store.load()).version) await runDemo(env);
-    const board = present((await store.load()).book);
+    let { book } = await store.load();
+    if (demo && book.state.through === undefined) {
+      await runDemo(env);
+      ({ book } = await store.load());
+    }
+    const board = present(book);
     const candidates = await Promise.all(
       board.candidates.map(async (c) => ({
         ...c,
@@ -75,9 +79,10 @@ export async function web(env: Env, path: string, subject?: string) {
   return screen(
     html.replace(
       "<div id=app>",
-      `<title>Parcel Tracker</title><div class="bar" data-direct><a href="/" aria-current="${!demo}">My parcels</a><a href="/mail" aria-current="${demo}">Mail demo</a>${addButton + actions}<button id="exit">Sign out</button></div><script>
+      `<title>Parcel Tracker</title><div class="bar" data-direct><a href="/" aria-current="${!demo}">My parcels</a><a href="/mail" aria-current="${demo}">Mail demo</a>${addButton + actions}<button id="exit">Sign out</button><output id="exit-status" role="status"></output></div><script>
  window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
- document.getElementById("exit").onclick=async()=>{const r=await fetch("/api/auth/sign-out",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});if(r.ok)location.replace("/")};
+ document.getElementById("exit").onclick=async()=>{try{const r=await fetch("/api/auth/sign-out",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});if(!r.ok)throw Error();location.replace("/")}
+ catch{document.getElementById("exit-status").textContent="Sign-out failed. Please try again."}};
  </script><div id=app>`,
     ),
   );

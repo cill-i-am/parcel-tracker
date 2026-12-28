@@ -1,11 +1,8 @@
-import { initialLoad, project } from "./cutover.ts";
 import headless from "@sparticuz/chromium";
 import { Miniflare } from "miniflare";
-import { readFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { hashPassword } from "better-auth/crypto";
 import { createHash, randomBytes } from "node:crypto";
-import { decodeJwt, createLocalJWKSet, jwtVerify } from "jose";
 import assert from "node:assert/strict";
 import { Store } from "./store.ts";
 import { add } from "./app/domain.ts";
@@ -20,7 +17,6 @@ const opts = {
   compatibilityDate: "2026-05-01",
   compatibilityFlags: ["nodejs_compat"],
   d1Databases: ["DB"],
-  d1Persist: mkdtempSync(tmpdir() + "/parcel-test-"),
   bindings: {
     ORIGIN: origin,
     AUTH_SECRET: rand(),
@@ -30,11 +26,11 @@ const opts = {
     VAULT: rand(),
   },
 };
-let mf = new Miniflare(opts);
+const mf = new Miniflare(opts);
 const req = (path, init = {}) =>
   mf.dispatchFetch(origin + path, { redirect: "manual", ...init });
 try {
-  let db = await mf.getD1Database("DB");
+  const db = await mf.getD1Database("DB");
   for (const f of ["0001", "0002_auth", "0003_passkey"])
     await db.exec(
       readFileSync("migrations/" + f + ".sql", "utf8").replaceAll(/\n+/g, "\n"),
@@ -76,12 +72,13 @@ try {
     resource,
     JSON.stringify(scopes),
   );
-  for (const client of ["app", "reader"]) {
+  {
+    const client = "reader";
     await sql(
       "INSERT INTO oauthClient(id,clientId,disabled,skipConsent,scopes,name,redirectUris,tokenEndpointAuthMethod,applicationType,grantTypes,responseTypes,requirePKCE) VALUES(?,?,0,0,?,'Demo',?,'none','native','[\"authorization_code\"]','[\"code\"]',1)",
       client,
       client,
-      JSON.stringify(client === "reader" ? scopes.slice(0, 1) : scopes),
+      JSON.stringify(scopes.slice(0, 1)),
       JSON.stringify([redirect]),
     );
     await sql(
@@ -101,10 +98,10 @@ try {
     3,
   );
   assert.equal(Object.keys(sample.book.state.candidates).length, 1);
-  assert.equal((await new Store({ DB: db }, "home").load()).version, 0);
-  console.log("Isolated two-page mailbox and cron replay passed");
   const store = new Store({ DB: db }, "home");
-  const { book } = await store.load();
+  const { book, version } = await store.load();
+  assert.equal(version, 0);
+  console.log("Isolated two-page mailbox and cron replay passed");
   const day = (n) =>
     new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
   const row = (merchant, status, fields) =>
@@ -134,16 +131,14 @@ try {
   });
   row("Linen House", "delivered", { orderId: "DEMO-4", carrier: "an_post" });
   await store.save(book, 0);
-  const snapshot = async () =>
-    JSON.stringify(
-      await db
-        .prepare(
-          "SELECT u.id,m.role,m.tenant,l.body FROM user u JOIN members m ON u.id=m.subject JOIN ledger l ON l.tenant=m.tenant WHERE u.id='preview-owner'",
-        )
-        .first(),
-    );
+  const snapshot = () =>
+    db
+      .prepare(
+        "SELECT u.id,m.role,m.tenant,l.body FROM user u JOIN members m ON u.id=m.subject JOIN ledger l ON l.tenant=m.tenant WHERE u.id='preview-owner'",
+      )
+      .first();
   const before = await snapshot();
-  assert.equal(JSON.parse(JSON.parse(before).body).rows.length, 4);
+  assert.equal(JSON.parse(before.body).rows.length, 4);
   const browser = await chromium.launch(
     process.platform === "darwin"
       ? { channel: "chrome" }
@@ -204,7 +199,13 @@ try {
       if (u.pathname.includes("passkey") || res.status >= 400)
         console.log(u.pathname, res.status);
       if (u.pathname.endsWith("verify-authentication") && res.ok) {
-        replayed = !(await req(u.pathname + u.search, init)).ok;
+        const sessions = db.prepare("SELECT id FROM session ORDER BY id");
+        const beforeReplay = await sessions.all();
+        const replay = await req(u.pathname + u.search, init);
+        assert.equal(replay.status, 400);
+        assert.equal((await replay.json()).code, "CHALLENGE_NOT_FOUND");
+        assert.deepEqual((await sessions.all()).results, beforeReplay.results);
+        replayed = true;
       }
       if (
         fail === "rp" &&
@@ -221,7 +222,7 @@ try {
       await route.fulfill({ status: res.status, headers: h, body });
     });
     await page.goto(origin + "/pair");
-    const click = async () => page.locator("#key").click();
+    const click = () => page.locator("#key").click();
     await click();
     await page.getByText(/Could not save/).waitFor();
     const id = await page.locator("code").innerText();
@@ -242,6 +243,14 @@ try {
     await page.getByText("IKEA").waitFor();
     await page.getByText("IKEA").click();
     assert.equal(await page.locator("li").count(), 3);
+    const timeline = page
+      .locator("article")
+      .filter({ has: page.getByText("IKEA", { exact: true }) })
+      .locator("ol li");
+    assert.deepEqual(
+      (await timeline.allTextContents()).map((line) => line.replace(/^.*? · /, "")),
+      ["ordered", "shipped", "out for delivery"],
+    );
     await page.getByText(/Review ·/).click();
     await page.getByText("Example Express").waitFor();
     assert.equal(await page.getByText("Acknowledge").count(), 0);
@@ -278,14 +287,14 @@ try {
     );
     await page.goto(origin);
     await page.getByText("North Studio").waitFor();
-    assert.equal(await snapshot(), before);
+    assert.deepEqual(await snapshot(), before);
     assert.equal(
       await db.prepare("SELECT userId FROM passkey").first("userId"),
       "preview-owner",
     );
-    assert.equal(
-      await db.prepare("SELECT DISTINCT userId FROM session").first("userId"),
-      "preview-owner",
+    assert.deepEqual(
+      (await db.prepare("SELECT DISTINCT userId FROM session").all()).results,
+      [{ userId: "preview-owner" }],
     );
     assert.equal(
       await db
