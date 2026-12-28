@@ -66,9 +66,12 @@ export function keys(e: Env) {
       afterVerification: async ({ ctx, user }) => {
         const s = await getSessionFromCtx(ctx);
         if (s) {
+          const age = Date.now() - new Date(s.session.createdAt).getTime();
           if (
             s.user.id !== user.id ||
-            Date.now() - new Date(s.session.createdAt).getTime() > 600000 ||
+            !Number.isFinite(age) ||
+            age < 0 ||
+            age > 600000 ||
             !(await e.DB.prepare("SELECT 1 FROM members WHERE subject=?")
               .bind(user.id)
               .first())
@@ -97,6 +100,4 @@ document.getElementById("key").onclick=async function(){
  location.replace(location.pathname==="/sign-in"&&location.search?"/api/auth/oauth2/authorize"+location.search:"/");
  }catch{out.textContent=register?"Could not save. Sign in again or check device approval.":"Passkey unavailable. Try again or use recovery."}finally{this.disabled=false}
 };</script>`;
-export const addButton = buttons
-  .replace('id="key"', 'id="key" data-add="yes"')
-  .replace("Sign in with a passkey", "Add passkey");
+export const addButton = `<button type="button" id="key" data-add="yes">Add passkey</button><output id="result" role="status"></output>`;
