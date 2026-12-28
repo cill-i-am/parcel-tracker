@@ -1,5 +1,8 @@
 import {
   defineApp,
+  defineProvider,
+  oauth2,
+  userInterval,
   query,
   mutation,
   object,
@@ -23,7 +26,6 @@ import {
 } from "./domain.ts";
 import { registry } from "./adapters.ts";
 import { scan } from "./fixtures.ts";
-import { defineProvider, oauth2, userInterval } from "apps";
 import {
   empty,
   sync,
@@ -47,13 +49,18 @@ const gmail = defineProvider({
 const requirements = { user: { accounts: { mailbox: gmail.many() } } };
 type Reader = QueryContext<typeof requirements>;
 type Writer = MutationContext<typeof requirements>;
-function load(ctx: Reader) {
-  return ctx.sql
+type Executor = Pick<Reader["sql"], "exec">;
+function bodies(sql: Executor) {
+  return sql
     .exec<{ body: string }>("SELECT body FROM parcels ORDER BY id")
-    .toArray()
-    .map((row) => JSON.parse(row.body) as Parcel);
+    .toArray();
 }
-// Reject stale snapshots, including concurrent inserts that might collide.
+function parse(row: { body: string }): Parcel {
+  return JSON.parse(row.body);
+}
+function load(ctx: Reader) {
+  return bodies(ctx.sql).map(parse);
+}
 function select(rows: Parcel[], dataset: string) {
   if (dataset !== "personal" && dataset !== "synthetic")
     throw Error("Invalid dataset");
@@ -65,7 +72,8 @@ async function write<T>(
   fn: (all: Parcel[]) => T,
   checkpoint?: { expected: string; state: State },
 ) {
-  const all = load(ctx);
+  const snapshot = bodies(ctx.sql);
+  const all = snapshot.map(parse);
   const before = all.map((p) => JSON.stringify(p));
   const selected = select(all, dataset);
   const length = selected.length;
@@ -83,12 +91,10 @@ async function write<T>(
         JSON.stringify(checkpoint.state),
       ).toArray();
     }
-    const current = tx
-      .exec<{ body: string }>("SELECT body FROM parcels ORDER BY id")
-      .toArray();
+    const current = bodies(tx);
     if (
-      current.length !== before.length ||
-      current.some((r, i) => r.body !== before[i])
+      current.length !== snapshot.length ||
+      current.some((r, i) => r.body !== snapshot[i].body)
     )
       throw Error("Concurrent change, retry");
     all.forEach((p, i) => {
@@ -142,19 +148,19 @@ function source(s?: string) {
     throw Error("Reserved source");
   return s ?? "manual";
 }
-const one = (p: Parcel) => ({
-  parcel: view(p),
-  summary:
-    p.merchant + " • " + view(p).status + (p.closedAt ? " (closed)" : ""),
-});
+function one(p: Parcel) {
+  const parcel = view(p);
+  const closed = parcel.closedAt ? " (closed)" : "";
+  return { parcel, summary: `${parcel.merchant} • ${parcel.status}${closed}` };
+}
 const many = (parcels: ReturnType<typeof view>[]) => ({
   parcels,
   summary: parcels.length + " matching parcels",
 });
 const approval = always();
 
-function status(ctx: Reader): State {
-  const row = ctx.sql
+function status(sql: Executor): State {
+  const row = sql
     .exec<{ state: string }>("SELECT state FROM parcel_sync WHERE id=1")
     .toArray()[0];
   return row ? JSON.parse(row.state) : empty();
@@ -173,10 +179,7 @@ export function build(rules: Rules, transport: (ctx: Writer) => Get) {
       const now = Math.floor(Date.now() / 1000);
       // Freeze the retry window before network I/O. Data and completed checkpoint commit together.
       const state = ctx.sql.transaction((tx) => {
-        const row = tx
-          .exec<{ state: string }>("SELECT state FROM parcel_sync WHERE id=1")
-          .toArray()[0];
-        const next: State = row ? JSON.parse(row.state) : empty();
+        const next = status(tx);
         begin(next, now);
         tx.exec(
           "INSERT OR REPLACE INTO parcel_sync(id,state) VALUES(1,?)",
@@ -207,7 +210,7 @@ export function build(rules: Rules, transport: (ctx: Writer) => Get) {
           description: "Last completed window and review reasons",
         },
         async (ctx: Reader) => {
-          const state = status(ctx);
+          const state = status(ctx.sql);
           const review = Object.values(state.review);
           return {
             through: state.through ?? null,
@@ -368,10 +371,11 @@ export function build(rules: Rules, transport: (ctx: Writer) => Get) {
             const count = () => all.reduce((n, p) => n + p.events.length, 0);
             const n = count();
             const ids = scan(all, sinceDays);
+            const addedEvents = count() - n;
             return {
               ids,
-              addedEvents: count() - n,
-              summary: count() - n + " synthetic events added",
+              addedEvents,
+              summary: addedEvents + " synthetic events added",
             };
           }),
       ),

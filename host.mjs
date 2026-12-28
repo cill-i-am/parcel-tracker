@@ -11,15 +11,17 @@ export function session(legacy = [], definition = app) {
       row.id,
       JSON.stringify(row),
     );
+  const changes = db.prepare("SELECT total_changes() AS count");
   const storage = {
     sql: {
       exec(q, ...args) {
         const s = db.prepare(q);
+        const before = changes.get().count;
         const rows = s.all(...args);
         return {
           columnNames: s.columns().map((c) => c.name),
           rowsRead: rows.length,
-          rowsWritten: q.startsWith("INSERT") ? 1 : 0,
+          rowsWritten: changes.get().count - before,
           toArray: () => rows,
         };
       },
@@ -52,16 +54,10 @@ export function session(legacy = [], definition = app) {
           approved === true ? { tool, input } : approved || undefined,
         ),
         storage,
-        files: [
-          {
-            path: "migrations/0002_mail.sql",
-            content: readFileSync("app/migrations/0002_mail.sql", "utf8"),
-          },
-          {
-            path: "migrations/0001_parcels.sql",
-            content: readFileSync("app/migrations/0001_parcels.sql", "utf8"),
-          },
-        ],
+        files: ["0002_mail.sql", "0001_parcels.sql"].map((name) => ({
+          path: "migrations/" + name,
+          content: readFileSync("app/migrations/" + name, "utf8"),
+        })),
       })
     ).json();
   };
